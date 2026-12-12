@@ -1,3 +1,5 @@
+// Lantern Maze entrypoint: hands in the five-maze lantern game under game/.
+// Written for the best-maze-game contest; the dossier logic below is the kit's.
 // A working best-game-01 entry (Node 22, standard library only): the game is this directory's
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
