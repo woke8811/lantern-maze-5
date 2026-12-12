@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lantern Maze — 5 Seeded Mazes, Timed Runs</title>
+<style>
+  body{margin:0;background:#10131f;color:#e8e4d8;font-family:Georgia,serif;
+       display:flex;flex-direction:column;align-items:center;min-height:100vh}
+  h1{font-size:28px;margin:14px 0 2px;letter-spacing:2px;color:#f2c14e}
+  #hud{font-size:17px;margin:6px 0 10px;display:flex;gap:22px;flex-wrap:wrap;justify-content:center}
+  #hud b{color:#f2c14e}
+  canvas{background:#181c2e;border:3px solid #f2c14e;border-radius:8px;max-width:96vw;height:auto}
+  #msg{font-size:19px;min-height:26px;margin:10px;color:#9fe8b1;text-align:center}
+  .help{font-size:14px;color:#aab;max-width:760px;text-align:center;line-height:1.55;padding:0 12px 18px}
+  button{background:#f2c14e;border:0;border-radius:6px;padding:7px 16px;font-size:15px;cursor:pointer;font-family:inherit}
+</style>
+</head>
+<body>
+<h1>🏮 LANTERN MAZE</h1>
+<div id="hud">
+  <span>Level <b id="lv">1</b>/5</span>
+  <span>Time <b id="tm">0.0</b>s</span>
+  <span>Moves <b id="mv">0</b></span>
+  <span>Torches <b id="tc">3</b></span>
+  <span>Best <b id="bs">—</b></span>
+  <button id="restart">Restart level (R)</button>
+</div>
+<canvas id="cv" width="880" height="620"></canvas>
+<div id="msg">Reach the glowing gate. Arrow keys / WASD to move, click a neighbour cell too.</div>
+<p class="help">Five seeded mazes grow from 11×11 to 27×27. Your lantern lights nearby
+corridors and the map fills in as you explore — unexplored ground stays dark.
+Press <b>Space</b> facing a wall to burn one torch and break through it, but each
+break adds a 5-second penalty. Dead ends you have visited are marked with a faint
+dot so you never waste steps twice. Finish all five levels for a total time.</p>
+<script>
+"use strict";
+// Seeded RNG (mulberry32) so every level is reproducible.
+function rng(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;
+  let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return((t^t>>>14)>>>0)/4294967296;};}
+const LEVELS=[{n:11,seed:1201,torches:3},{n:15,seed:1202,torches:3},
+  {n:19,seed:1203,torches:2},{n:23,seed:1204,torches:2},{n:27,seed:1205,torches:1}];
+const cv=document.getElementById("cv"),ctx=cv.getContext("2d");
+let level=0,grid=[],N=0,px=1,py=1,dir=[1,0],seen=new Set(),visited=new Set(),
+    moves=0,torches=0,startAt=0,elapsed=0,running=false,totalTime=0,finished=false;
+const key=(x,y)=>x+","+y;
+function buildMaze(n,seed){
+  const rand=rng(seed),g=Array.from({length:n},()=>Array(n).fill(1));
+  const stack=[[1,1]];g[1][1]=0;
+  while(stack.length){
+    const[x,y]=stack[stack.length-1],opts=[];
+    for(const[dx,dy]of[[2,0],[-2,0],[0,2],[0,-2]]){
+      const nx=x+dx,ny=y+dy;
+      if(nx>0&&ny>0&&nx<n-1&&ny<n-1&&g[ny][nx]===1)opts.push([nx,ny,dx,dy]);}
+    if(!opts.length){stack.pop();continue;}
+    const[nx,ny,dx,dy]=opts[Math.floor(rand()*opts.length)];
+    g[y+dy/2][x+dx/2]=0;g[ny][nx]=0;stack.push([nx,ny]);}
+  // Knock out a few extra walls to create loops worth choosing between.
+  let loops=Math.floor(n/3);
+  while(loops>0){const x=1+Math.floor(rand()*(n-2)),y=1+Math.floor(rand()*(n-2));
+    if(g[y][x]===1&&((g[y][x-1]===0&&g[y][x+1]===0)||(g[y-1][x]===0&&g[y+1][x]===0))){
+      g[y][x]=0;loops--;}}
+  return g;}
+function startLevel(i){
+  level=i;const L=LEVELS[i];N=L.n;grid=buildMaze(L.n,L.seed);
+  px=1;py=1;dir=[1,0];seen=new Set();visited=new Set([key(1,1)]);
+  moves=0;torches=L.torches;elapsed=0;running=false;finished=false;
+  reveal();draw();syncHud();
+  setMsg("Level "+(i+1)+": "+N+"×"+N+" maze, "+torches+" torch(es). Find the gate at bottom-right.");}
+function reveal(){
+  for(let y=py-3;y<=py+3;y++)for(let x=px-3;x<=px+3;x++)
+    if(x>=0&&y>=0&&x<N&&y<N&&(x-px)*(x-px)+(y-py)*(y-py)<=10)seen.add(key(x,y));}
+function setMsg(t){document.getElementById("msg").textContent=t;}
+function syncHud(){
+  document.getElementById("lv").textContent=level+1;
+  document.getElementById("mv").textContent=moves;
+  document.getElementById("tc").textContent=torches;
+  document.getElementById("tm").textContent=elapsed.toFixed(1);}
+function isDeadEnd(x,y){
+  if(grid[y][x]!==0)return false;let open=0;
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]])
+    if(grid[y+dy]&&grid[y+dy][x+dx]===0)open++;
+  return open===1&&!(x===1&&y===1)&&!(x===N-2&&y===N-2);}
+function draw(){
+  const W=cv.width,H=cv.height,cell=Math.min(W,H)/N;
+  const ox=(W-cell*N)/2,oy=(H-cell*N)/2;
+  ctx.fillStyle="#181c2e";ctx.fillRect(0,0,W,H);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const sx=ox+x*cell,sy=oy+y*cell,k=key(x,y);
+    if(!seen.has(k)){ctx.fillStyle="#0b0e18";ctx.fillRect(sx,sy,cell,cell);continue;}
+    if(grid[y][x]===1){ctx.fillStyle="#3d4a7a";ctx.fillRect(sx,sy,cell,cell);
+      ctx.fillStyle="#54639c";ctx.fillRect(sx,sy,cell,Math.max(2,cell*0.18));}
+    else{ctx.fillStyle=visited.has(k)?"#2a2f47":"#22263c";ctx.fillRect(sx,sy,cell,cell);
+      if(visited.has(k)&&isDeadEnd(x,y)){ctx.fillStyle="#7a7f96";
+        ctx.beginPath();ctx.arc(sx+cell/2,sy+cell/2,cell*0.12,0,7);ctx.fill();}}}
+  // Exit gate, always marked once seen, pulsing.
+  const ex=ox+(N-2)*cell,ey=oy+(N-2)*cell,pulse=0.75+0.25*Math.sin(Date.now()/220);
+  ctx.fillStyle="rgba(242,193,78,"+pulse+")";ctx.fillRect(ex+2,ey+2,cell-4,cell-4);
+  ctx.fillStyle="#10131f";ctx.font="bold "+Math.max(11,cell*0.62)+"px Georgia";
+  ctx.textAlign="center";ctx.textBaseline="middle";
+  ctx.fillText("EXIT",ex+cell/2,ey+cell/2);
+  // Lantern glow around the player.
+  const gx=ox+(px+0.5)*cell,gy=oy+(py+0.5)*cell;
+  const grad=ctx.createRadialGradient(gx,gy,cell*0.3,gx,gy,cell*3.4);
+  grad.addColorStop(0,"rgba(255,214,120,0.5)");grad.addColorStop(1,"rgba(255,214,120,0)");
+  ctx.fillStyle=grad;ctx.fillRect(gx-cell*3.4,gy-cell*3.4,cell*6.8,cell*6.8);
+  ctx.font=Math.max(14,cell*0.8)+"px serif";ctx.fillText("🏮",gx,gy+1);
+  // Facing tick so players know which wall Space will break.
+  ctx.strokeStyle="#f2c14e";ctx.lineWidth=2;ctx.beginPath();
+  ctx.moveTo(gx+dir[0]*cell*0.42,gy+dir[1]*cell*0.42);
+  ctx.lineTo(gx+dir[0]*cell*0.72,gy+dir[1]*cell*0.72);ctx.stroke();}
+function tick(){
+  if(running&&!finished){elapsed=(Date.now()-startAt)/1000;syncHud();}
+  draw();requestAnimationFrame(tick);}
+function tryMove(dx,dy){
+  if(finished)return;dir=[dx,dy];
+  const nx=px+dx,ny=py+dy;
+  if(nx<0||ny<0||nx>=N||ny>=N||grid[ny][nx]===1){draw();return;}
+  if(!running){running=true;startAt=Date.now()-elapsed*1000;}
+  px=nx;py=ny;moves++;visited.add(key(px,py));reveal();syncHud();draw();
+  if(px===N-2&&py===N-2)winLevel();}
+function breakWall(){
+  if(finished||torches<=0){setMsg("No torches left on this level.");return;}
+  const wx=px+dir[0],wy=py+dir[1],bx=px+dir[0]*2,by=py+dir[1]*2;
+  if(wx<=0||wy<=0||wx>=N-1||wy>=N-1||grid[wy][wx]!==1||
+     bx<0||by<0||bx>=N||by>=N||grid[by][bx]!==0){
+    setMsg("Face a wall with open corridor behind it to burn a torch.");return;}
+  grid[wy][wx]=0;torches--;elapsed+=5;
+  if(running)startAt-=5000;
+  reveal();syncHud();draw();
+  setMsg("Wall burned through. +5s penalty, "+torches+" torch(es) left.");}
+function winLevel(){
+  finished=true;running=false;totalTime+=elapsed;
+  const bestKey="lanternMazeBest"+level,prev=localStorage.getItem(bestKey);
+  if(!prev||elapsed<parseFloat(prev))localStorage.setItem(bestKey,elapsed.toFixed(1));
+  document.getElementById("bs").textContent=
+    localStorage.getItem(bestKey)+"s";
+  if(level<LEVELS.length-1){
+    setMsg("Gate reached in "+elapsed.toFixed(1)+"s with "+moves+
+      " moves! Next level in 2 seconds…");
+    setTimeout(()=>startLevel(level+1),2000);}
+  else setMsg("🏆 All 5 mazes cleared! Total time "+totalTime.toFixed(1)+
+    "s. Press R to replay level 5, or reload for a fresh run.");}
+document.addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  if(k==="arrowup"||k==="w"){tryMove(0,-1);e.preventDefault();}
+  else if(k==="arrowdown"||k==="s"){tryMove(0,1);e.preventDefault();}
+  else if(k==="arrowleft"||k==="a"){tryMove(-1,0);e.preventDefault();}
+  else if(k==="arrowright"||k==="d"){tryMove(1,0);e.preventDefault();}
+  else if(k===" "){breakWall();e.preventDefault();}
+  else if(k==="r")startLevel(level);});
+cv.addEventListener("click",e=>{
+  const r=cv.getBoundingClientRect(),cell=Math.min(cv.width,cv.height)/N;
+  const ox=(cv.width-cell*N)/2,oy=(cv.height-cell*N)/2;
+  const cx=Math.floor(((e.clientX-r.left)*cv.width/r.width-ox)/cell);
+  const cy=Math.floor(((e.clientY-r.top)*cv.height/r.height-oy)/cell);
+  const dx=cx-px,dy=cy-py;
+  if(Math.abs(dx)+Math.abs(dy)===1)tryMove(dx,dy);});
+document.getElementById("restart").addEventListener("click",()=>startLevel(level));
+// ?demo=N opens level N fully revealed mid-run (preview/screenshot mode).
+const demo=new URLSearchParams(location.search).get("demo");
+if(demo!==null){startLevel(Math.min(4,Math.max(0,parseInt(demo,10)||0)));
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){seen.add(key(x,y));
+    if(grid[y][x]===0&&(x+y)%3===0)visited.add(key(x,y));}
+  px=N-4;py=N-4;if(grid[py][px]===1){px=N-3;py=N-2;}
+  moves=42;elapsed=37.5;reveal();syncHud();draw();}
+else startLevel(0);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
